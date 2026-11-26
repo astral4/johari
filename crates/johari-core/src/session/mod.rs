@@ -83,6 +83,8 @@ pub struct Proposal {
     pub shown: [u32; 2],
     /// The answer's expected reduction in expected loss of the final list.
     pub value: f64,
+    /// The expected reduction in expected loss of the final list from settling every pair.
+    pub remaining_value: f64,
 }
 
 /// The final list.
@@ -251,10 +253,11 @@ impl Session {
         let mut rng = Rng::new(self.pairs.len());
         let swap = rng.bool();
         let fit = self.fit();
-        let (pair, value) = fit.scorer().propose(&fit.posterior, &seen, &mut rng);
+        let scorer = fit.scorer();
+        let (pair, value) = scorer.propose(&fit.posterior, &seen, &mut rng);
         let [lo, hi] = pair.items();
         let shown = if swap { [hi, lo] } else { [lo, hi] }.map(|i| active[i as usize]);
-        Some(Proposal { shown, value })
+        Some(Proposal { shown, value, remaining_value: scorer.remaining_value() })
     }
 
     /// The final list from the posterior of the current log, with rank intervals at level `level`.

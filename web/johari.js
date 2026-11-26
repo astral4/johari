@@ -74,6 +74,9 @@ const asCodeOrNull = (refusal, what) => (x) => (x === null ? -1 : Number.isInteg
 const asBucket = asCodeOrNull(Code.BAD_BUCKET, 'bucket');
 const asOutcome = asCodeOrNull(Code.BAD_OUTCOME, 'outcome');
 
+/** `x` as the `stopThreshold` of `progress`. */
+const asStopThreshold = (x) => (Number.isFinite(x) && x > 0 ? x : refuse(Code.BAD_ARGUMENT, 'stopThreshold'));
+
 /** Guarded exports for each instance. */
 const guarded = new WeakMap();
 
@@ -127,11 +130,14 @@ export class Johari {
 
   /**
    * A new session from `log`. Replays the marks and answers from the session log.
+   *
+   * Entry k of `proposals` depends on the marks and the first k pairs only. Missing or malformed `proposals` are dropped,
+   * which restarts the progress from its estimate. A caller that changes or removes pair k (from 0) should only pass entries 0 to k.
    * @returns {Session}
    * @throws {JohariError} Throws if the log format is invalid or replaying triggers a call refused by the session.
    */
   restore(log) {
-    const { nItems, tieCost, marks, pairs } = copyLog(log);
+    const { nItems, tieCost, marks, pairs, proposals } = copyLog(log);
     const session = new Session(this, nItems, tieCost);
     const replay = (entries, what, call) => {
       for (const [k, entry] of entries.entries()) {
@@ -149,6 +155,8 @@ export class Johari {
       session.free();
       throw error;
     }
+    // A replayed mark clears the proposals, so the log's are kept once the replay is done.
+    session.history.proposals = proposals;
     return session;
   }
 }
@@ -200,13 +208,30 @@ export class Session {
   /**
    * Fit the log if needed and return the next pair to show (or `null` once every pair has been shown).
    * `value` is the answer's expected reduction in expected loss of the final list.
-   * @returns {{ a: number, b: number, value: number } | null}
+   * `remainingValue` is the expected reduction in expected loss of the final list from settling every pair.
+   * @returns {{ a: number, b: number, value: number, remainingValue: number } | null}
    */
   propose() {
     const e = this.e;
-    if (check(e.johari_propose(this.handle)) === 1) return null;
-    const [a, b, value] = result(e, Float64Array, 3);
-    return { a, b, value };
+    let proposal = null;
+    if (check(e.johari_propose(this.handle)) === 0) {
+      const [a, b, value, remainingValue] = result(e, Float64Array, 4);
+      proposal = { a, b, value, remainingValue };
+    }
+    this.history.note('propose', [], proposal);
+    return proposal;
+  }
+
+  /**
+   * Estimate the current progress in the pair stage as a value from 0 to 1.
+   * Returns `null` if `propose()` hasn't been called for the current log.
+   * @param {number} [stopThreshold]
+   * @returns {number | null}
+   * @throws {JohariError} Throws with `BAD_ARGUMENT` if `stopThreshold` is not a finite positive number.
+   */
+  progress(stopThreshold = Defaults.stopThreshold) {
+    if (!this.handle) throw new JohariError(Code.BAD_POINTER);
+    return this.history.progress(stopThreshold);
   }
 
   /**
@@ -225,8 +250,9 @@ export class Session {
   }
 
   /**
-   * The session's log.
-   * @returns {{ nItems: number, tieCost: number, marks: [number, number | null][], pairs: [number, number, number | null][] }}
+   * The session's log. Entry k of `proposals` is `[value, remainingValue]` of the proposal after the first k pairs,
+   * with a value of 0 if no pair was left and `null` if no proposal was made.
+   * @returns {{ nItems: number, tieCost: number, marks: [number, number | null][], pairs: [number, number, number | null][], proposals: ([number, number] | null)[] }}
    */
   log() {
     return this.history.copy();
@@ -260,6 +286,17 @@ export function sessionMethods() {
     .map(([name]) => name);
 }
 
+/** Whether `entry` of a log's `proposals` is well formed. */
+const isProposal = (entry) =>
+  entry === null || (Array.isArray(entry) && entry.length === 2 && entry.every((x) => Number.isFinite(x) && x >= 0) && entry[0] <= entry[1]);
+
+/** A copy of the `proposals` of a log of `nPairs` shown pairs. */
+function proposalsOf(proposals, nPairs) {
+  if (!Array.isArray(proposals)) return [];
+  const entries = Array.from(proposals.slice(0, nPairs + 1), (entry) => entry ?? null);
+  return entries.every(isProposal) ? entries.map((entry) => entry && [entry[0], entry[1]]) : [];
+}
+
 /**
  * A plain copy of the session log `log`.
  * @throws {JohariError} Throws with `BAD_ARGUMENT` if the log format is invalid.
@@ -270,8 +307,12 @@ export function copyLog(log) {
     return Array.from(list, (entry, k) => (Array.isArray(entry) && entry.length === length ? Array.from(entry) : refuse(Code.BAD_ARGUMENT, `${what}[${k}]`)));
   };
   if (typeof log !== 'object' || log === null) refuse(Code.BAD_ARGUMENT, 'log');
-  return { nItems: log.nItems, tieCost: log.tieCost, marks: entries(log.marks, 2, 'marks'), pairs: entries(log.pairs, 3, 'pairs') };
+  const [marks, pairs] = [entries(log.marks, 2, 'marks'), entries(log.pairs, 3, 'pairs')];
+  return { nItems: log.nItems, tieCost: log.tieCost, marks, pairs, proposals: proposalsOf(log.proposals, pairs.length) };
 }
+
+/** Bounds the rate at which `progress` follows its estimate. */
+const PACE = Object.freeze({ min: 0.5, max: 2 });
 
 /** A session log. */
 export class SessionLog {
@@ -282,9 +323,57 @@ export class SessionLog {
 
   /** Note the session call `method` with its argument list `args` and its `result`. */
   note(method, args, result) {
-    if (method === 'mark') this.marks.push([args[0], args[1]]);
-    else if (method === 'answer') this.pairs.push([args[0], args[1], args[2]]);
-    else if (method === 'undo' && result !== 'nothing') (result === 'pair' ? this.pairs : this.marks).pop();
+    if (method === 'mark') {
+      this.marks.push([args[0], args[1]]);
+      // Earlier proposals were for other marks.
+      this.proposals.length = 0;
+    } else if (method === 'answer') {
+      this.pairs.push([args[0], args[1], args[2]]);
+    } else if (method === 'propose') {
+      const length = this.pairs.length;
+      const [value, remainingValue] = result ? [result.value, result.remainingValue] : [0, 0];
+      // A repeated proposal is left as noted so that proposing again doesn't write to a session in reactive state.
+      const noted = this.proposals[length];
+      if (!noted || noted[0] !== value || noted[1] !== remainingValue) {
+        while (this.proposals.length < length) this.proposals.push(null);
+        this.proposals[length] = [value, remainingValue];
+      }
+    } else if (method === 'undo' && result !== 'nothing') {
+      (result === 'pair' ? this.pairs : this.marks).pop();
+      this.proposals.length = result === 'mark' ? 0 : Math.min(this.proposals.length, this.pairs.length + 1);
+    }
+  }
+
+  /**
+   * The progress at `stopThreshold` (see `Session.progress`). Returns `null` if the log has no proposal for its current length.
+   * @throws {JohariError} Throws with `BAD_ARGUMENT` if `stopThreshold` is not a finite positive number.
+   */
+  progress(stopThreshold) {
+    asStopThreshold(stopThreshold);
+    if (!this.proposals[this.pairs.length]) return null;
+    // Each pair of the bucketed items is shown at most once.
+    const active = this.marks.filter(([, bucket]) => bucket !== null).length;
+    const nPairs = (active * (active - 1)) / 2;
+    let answered = 0;
+    let before = 0;
+    let progress = 0;
+    for (const [length, proposal] of this.proposals.entries()) {
+      if (length > 0 && this.pairs[length - 1][2] !== null) answered++;
+      if (!proposal) continue;
+      const [value, remainingValue] = proposal;
+      if (value < stopThreshold) return 1;
+      if (answered > before) {
+        // The value falls to the threshold in this many answers.
+        const estimate = Math.log(value / stopThreshold) / -Math.log1p(-value / remainingValue);
+        // The number of remaining answers cannot exceed pairs left to show.
+        const remaining = Math.min(estimate, Math.max(nPairs - length, 1));
+        const pace = (answered - before) / (answered + remaining);
+        const max = Math.min(progress + PACE.max * pace, answered / (answered + 1));
+        progress = Math.min(Math.max(answered / (answered + remaining), progress + PACE.min * pace), max);
+      }
+      before = answered;
+    }
+    return progress;
   }
 
   /** A plain copy. */

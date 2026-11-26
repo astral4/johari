@@ -102,9 +102,10 @@ test('remote session matches local session', async () => {
   };
   const calls = [
     ['mark', 0, 2], ['mark', 1, 0], ['mark', 2, 1], ['mark', 3, null], ['mark', 4, 1], ['mark', 5, 2], ['mark', 5, 2], ['mark', 9, 1], ['mark', 0],
-    ['propose'], ['answer', 0, 1, 0], ['answer', 0, 1, 0], ['answer', 0, 3, 0], ['answer', 0, 0, 0], ['answer', 1, 2, 7],
+    ['progress'], ['propose'], ['progress'], ['answer', 0, 1, 0], ['answer', 0, 1, 0], ['answer', 0, 3, 0], ['answer', 0, 0, 0], ['answer', 1, 2, 7],
+    ['progress'], ['propose'], ['progress'], ['progress', 0], ['progress', 1],
     ['review', NaN], ['review', '0.5'], ['review', null], ['review', { level: 0 }], ['review', 1], ['review'],
-    ['undo'], ['undo'], ['mark', 3, -1],
+    ['undo'], ['progress'], ['undo'], ['mark', 3, -1],
     ['free'], ['review'], ['mark', 0, 1], ['mark', 0, () => 1], ['free'],
   ];
   for (const [method, ...args] of calls) {
@@ -138,9 +139,15 @@ test('a session works through a proxy', async () => {
     await markAll(session, 6);
     const proposal = await session.propose();
     await session.answer(proposal.a, proposal.b, 0);
+    const progress = [await session.progress()];
+    await session.propose();
+    progress.push(await session.progress());
     await session.undo();
+    progress.push(await session.progress());
     await session.answer(proposal.a, proposal.b, 2);
-    return { proposal, review: await session.review(), log: session.log() };
+    await session.propose();
+    progress.push(await session.progress());
+    return { proposal, progress, review: await session.review(), log: session.log() };
   };
   const want = await run(johari.newSession(6));
   for (const [where, open] of [['local', async () => johari.newSession(6)], ['remote', () => client.newSession(6)]]) {
@@ -169,6 +176,11 @@ test('calls run one at a time in order', async () => {
   const [refusal, review] = await Promise.all([together.answer(next.a, next.b, 9).catch((e) => e), together.review()]);
   assert.equal(refusal.code, Code.BAD_OUTCOME, 'a refusal');
   assert.deepEqual(review, await serial.review(), 'a later call runs on the session as is');
+  const proposal = await serial.propose();
+  const [, , progress] = await Promise.all([together.answer(next.a, next.b, outcome(next)), together.propose(), together.progress()]);
+  await serial.answer(proposal.a, proposal.b, outcome(proposal));
+  await serial.propose();
+  assert.ok(progress > 0 && progress === await serial.progress(), 'the progress is after the answer and the proposal before it');
   assert.deepEqual(together.log(), serial.log(), 'the same log');
 });
 

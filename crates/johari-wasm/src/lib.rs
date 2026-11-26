@@ -70,10 +70,10 @@ fn to_u32(n: usize) -> u32 {
     u32::try_from(n).expect("usize is 32 bits on wasm32")
 }
 
-type Record = [u64; 3];
+type Record = [u64; 4];
 
 /// The result record.
-static RECORD: SyncUnsafeCell<Record> = SyncUnsafeCell::new([0; 3]);
+static RECORD: SyncUnsafeCell<Record> = SyncUnsafeCell::new([0; 4]);
 
 /// The block of a list result.
 static BLOCK: SyncUnsafeCell<Vec<u32>> = SyncUnsafeCell::new(Vec::new());
@@ -151,7 +151,7 @@ pub extern "C" fn johari_undo(session: Option<&mut Session>) -> i32 {
 pub extern "C" fn johari_propose(session: Option<&mut Session>) -> i32 {
     let Some(s) = session else { return ERR_BAD_POINTER };
     let Some(p) = s.propose() else { return 1 };
-    put([f64::from(p.shown[0]), f64::from(p.shown[1]), p.value]);
+    put([f64::from(p.shown[0]), f64::from(p.shown[1]), p.value, p.remaining_value]);
     0
 }
 

@@ -8,7 +8,7 @@ import { suite, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { shippedModule } from './client.js';
-import { Code, Defaults, Johari, JohariError, Outcome, competitionRanks, sessionMethods } from './johari.js';
+import { Code, Defaults, Johari, JohariError, Outcome, SessionLog, competitionRanks, sessionMethods } from './johari.js';
 
 const paths = process.argv.length > 2 ? process.argv.slice(2).map((path) => pathToFileURL(path)) : [shippedModule()];
 
@@ -20,6 +20,8 @@ const throwsAt = (code, fn, what) => {
 };
 
 const outcomeAt = (step) => [Outcome.A, Outcome.B, Outcome.TIE, null][step % 4];
+
+const show = (x) => (typeof x === 'object' ? JSON.stringify(x) : String(x));
 
 const MARKS = [2, 1, 0, null, 2, 1, 0, null, 1].map((bucket, item) => [item, bucket]);
 const TOTAL_PAIRS = (7 * 6) / 2;
@@ -109,14 +111,17 @@ for (const path of paths) {
       const s = marked(await Johari.load(bytes));
       const seen = new Set();
       const pairs = [];
+      const proposals = [];
       for (let step = 0; step < TOTAL_PAIRS; step++) {
         const p = s.propose();
         assert.ok(p, `a pair at step ${step}`);
+        proposals.push([p.value, p.remainingValue]);
         const key = Math.min(p.a, p.b) * 100 + Math.max(p.a, p.b);
         assert.ok(!seen.has(key), `step ${step} repeated ${p.a},${p.b}`);
         seen.add(key);
-        assert.deepEqual(Object.keys(p), ['a', 'b', 'value'], 'a pair and its value');
+        assert.deepEqual(Object.keys(p), ['a', 'b', 'value', 'remainingValue'], 'a pair, its value, and the value of settling every pair');
         assert.ok(Number.isFinite(p.value) && p.value >= 0, 'a finite and non-negative value');
+        assert.ok(Number.isFinite(p.remainingValue) && p.remainingValue >= p.value, 'settling every pair is worth at least any one answer');
         if (step === 0) {
           throws(Code.ITEM_NOT_ACTIVE, () => s.answer(p.a, 3, Outcome.A));
           throws(Code.BAD_OUTCOME, () => s.answer(p.a, p.b, 3));
@@ -134,7 +139,7 @@ for (const path of paths) {
         if (step === 0) throws(Code.BUCKET_STAGE_CLOSED, () => s.mark(3, 1), 'the first recorded pair closes the bucket stage');
       }
       assert.equal(s.propose(), null, 'null once every pair is shown');
-      assert.deepEqual(s.log(), { nItems: 9, tieCost: Defaults.tieCost, marks: MARKS, pairs }, 'the log');
+      assert.deepEqual(s.log(), { nItems: 9, tieCost: Defaults.tieCost, marks: MARKS, pairs, proposals: [...proposals, [0, 0]] }, 'the log');
       assert.deepEqual(JSON.parse(JSON.stringify(s.log())), s.log(), 'the log through JSON');
       assert.notEqual(s.log().marks, s.log().marks, 'a fresh copy for each call');
     });
@@ -166,9 +171,95 @@ for (const path of paths) {
     test('a float outside its valid range is refused', async () => {
       const johari = await Johari.load(bytes);
       const s = marked(johari);
-      const show = (x) => (typeof x === 'object' ? JSON.stringify(x) : String(x));
       for (const level of [NaN, -Number.MIN_VALUE, 1 + Number.EPSILON, Infinity, '0.5', null, { level: 0.5 }]) throws(Code.BAD_ARGUMENT, () => s.review(level), `level ${show(level)}`);
       for (const tieCost of [NaN, Infinity, 0, -Number.MIN_VALUE, 1 + Number.EPSILON, null, '0.8', { tieCost: 0.5 }]) throws(Code.BAD_ARGUMENT, () => johari.newSession(9, tieCost), `tie cost ${show(tieCost)}`);
+    });
+
+    test('progress starts at 0 and ends at 1', async () => {
+      const johari = await Johari.load(bytes);
+      const s = marked(johari);
+      assert.equal(s.progress(), null, 'no proposal yet');
+      s.propose();
+      assert.equal(s.progress(), 0, 'nothing answered yet');
+      const shown = [0];
+      for (let p = s.propose(); p; p = s.propose()) {
+        const outcome = outcomeAt(shown.length - 1);
+        s.answer(p.a, p.b, outcome);
+        assert.equal(s.progress(), null, `${shown.length} pairs: no proposal yet`);
+        const next = s.propose();
+        const [before, progress] = [shown.at(-1), s.progress()];
+        if (before === 1 || !next || next.value < Defaults.stopThreshold) {
+          assert.equal(progress, 1, `${shown.length} pairs: 1 from the stop onward`);
+        } else if (outcome === null) {
+          assert.equal(progress, before, `${shown.length} pairs: a skip leaves it alone`);
+        } else {
+          assert.ok(before < progress && progress < 1, `${shown.length} pairs: an answer moves from ${before} to ${progress} before the stop`);
+        }
+        using r = johari.restore(JSON.parse(JSON.stringify(s.log())));
+        assert.equal(r.progress(), progress, `${shown.length} pairs: session restored from log keeps progress`);
+        shown.push(progress);
+      }
+      assert.equal(shown.at(-1), 1, 'every pair shown');
+      const log = s.log();
+      for (let length = shown.length - 1; length > 0; length--) {
+        s.undo();
+        assert.equal(s.progress(), shown[length - 1], `back to ${length - 1} pairs`);
+        using r = johari.restore({ ...log, pairs: log.pairs.slice(0, length - 1) });
+        assert.equal(r.progress(), shown[length - 1], `${length - 1} pairs: log cut back to its first pairs`);
+      }
+      assert.ok(s.progress(1e9) === 1 && s.progress() === 0, 'progress thresholds');
+      for (const threshold of [0, -1, NaN, Infinity, '0.02', null, { stopThreshold: 0.02 }]) throws(Code.BAD_ARGUMENT, () => s.progress(threshold), `threshold ${show(threshold)}`);
+    });
+
+    test('progress is for the current marks', async () => {
+      const johari = await Johari.load(bytes);
+      const s = johari.newSession(9);
+      const [first, ...rest] = MARKS;
+      s.mark(...first);
+      s.propose();
+      assert.equal(s.progress(), 1, 'one active item');
+      for (const [item, bucket] of rest) s.mark(item, bucket);
+      assert.deepEqual(s.log().proposals, [], 'a mark clears the proposals');
+      s.propose();
+      for (const _ of rest) s.undo();
+      assert.deepEqual(s.log().proposals, [], 'undoing a mark clears the proposals');
+      for (const [item, bucket] of rest) s.mark(item, bucket);
+      s.answer(0, 1, Outcome.A);
+      using r = johari.restore(s.log());
+      for (const session of [s, r]) session.propose();
+      const progress = s.progress();
+      assert.ok(0 < progress && progress < 1 && progress === r.progress(), `${progress} after an answer`);
+      assert.deepEqual(s.log().proposals, [null, s.log().proposals[1]], 'no proposal before the answer');
+    });
+
+    test('a repeated proposal leaves the log as is', async () => {
+      const johari = await Johari.load(bytes);
+      const s = marked(johari);
+      const first = s.propose();
+      const noted = [...s.history.proposals];
+      assert.deepEqual(s.propose(), first, 'same proposal');
+      assert.ok(s.history.proposals.length === 1 && s.history.proposals[0] === noted[0], 'the entry is not written again');
+      s.answer(first.a, first.b, Outcome.A);
+      s.propose();
+      assert.ok(s.history.proposals.length === 2 && s.history.proposals[0] === noted[0], 'proposal after an answer adds an entry');
+    });
+
+    test('a restore only keeps well-formed proposals', async () => {
+      const johari = await Johari.load(bytes);
+      const s = marked(johari);
+      const p = s.propose();
+      s.answer(p.a, p.b, Outcome.A);
+      s.propose();
+      const log = s.log();
+      assert.equal(log.proposals.length, 2, 'a proposal for each length');
+      for (const proposals of [undefined, null, 'none', { 0: [1, 1] }, [[1, 2, 3]], [[NaN, 1]], [[-1, 1]], [[1, Infinity]], [['1', 2]], [[1, 0]], [[NaN, 1], null, null]]) {
+        using r = johari.restore({ ...log, proposals });
+        assert.deepEqual(r.log(), { ...log, proposals: [] }, `proposals ${show(proposals)} are dropped`);
+      }
+      using sparse = johari.restore({ ...log, proposals: [, log.proposals[1]] });
+      assert.deepEqual(sparse.log().proposals, [null, log.proposals[1]], 'a hole is kept as no proposal');
+      using long = johari.restore({ ...log, proposals: [...log.proposals, [1, 2], null] });
+      assert.deepEqual(long.log(), log, 'entries for more pairs than the log has are excluded');
     });
 
     test('a restore replays a log', async () => {
@@ -179,6 +270,8 @@ for (const path of paths) {
       throwsAt(Code.BAD_ARGUMENT, () => johari.restore({ ...log, marks: [[0, 2], [1]] }), 'marks[1]');
       throwsAt(Code.ITEM_OUT_OF_RANGE, () => johari.restore({ ...log, nItems: 5 }), 'marks[5]');
       throwsAt(Code.PAIR_ALREADY_SHOWN, () => johari.restore({ ...log, pairs: [...log.pairs, log.pairs[0]] }), `pairs[${TOTAL_PAIRS}]`);
+      using same = johari.restore(JSON.parse(JSON.stringify(log)));
+      assert.deepEqual(same.log(), log, 'a restored session has the same log');
       using r = johari.restore({ ...log, pairs: [] });
       assert.deepEqual(r.propose(), first, 'a restored log gives the same proposal on this module');
     });
@@ -195,7 +288,7 @@ for (const path of paths) {
       assert.equal(s.undo(), 'mark');
       for (let k = 0; k < 8; k++) assert.equal(s.undo(), 'mark');
       assert.equal(s.undo(), 'nothing');
-      assert.deepEqual(s.log(), { nItems: 9, tieCost: Defaults.tieCost, marks: [], pairs: [] }, 'an empty log');
+      assert.deepEqual(s.log(), { nItems: 9, tieCost: Defaults.tieCost, marks: [], pairs: [], proposals: [] }, 'an empty log');
     });
 
     test('every query is total over the active set', async () => {

@@ -64,6 +64,8 @@ pub(crate) struct Scorer {
     /// Entry (c, d) is the quadratic form (eₓ - eᵧ)ᵀ·Σ·M·Σ·(eₓ - eᵧ) for x in class c and y in class d of the posterior's twins.
     /// In other words, it is the weighted variance removed by an answer to (x, y) per unit of κ.
     removed: Matrix,
+    /// L = tr(M·Σ), the value of settling every pair.
+    remaining_value: f64,
 }
 
 impl Scorer {
@@ -121,6 +123,8 @@ impl Scorer {
         }
         posterior.chol_precision.solve_matrix(&mut product);
 
+        let remaining_value = zip!(0.., roots, size).map(|(c, &root, &s)| s * f64::from(product.get(root, c))).sum();
+
         // The item rows now hold C = Σ·M at the roots' columns. We turn them into columns of Cᵀ so the column of a root r is row r of C.
         for (c, &root) in roots.iter().enumerate() {
             for (d, &other) in zip(c + 1.., &roots[c + 1..]) {
@@ -152,7 +156,12 @@ impl Scorer {
             }
             *removed.get_mut(c, c) = (2. * (own[c] - f64::from(product.get(last[c], c)))).max(0.);
         }
-        Self { removed }
+        Self { removed, remaining_value }
+    }
+
+    /// The value of settling every pair.
+    pub(crate) const fn remaining_value(&self) -> f64 {
+        self.remaining_value
     }
 
     /// The unshown pair with the most valuable answer, plus its value. `posterior` must be the same as the one used in [`Scorer::new`].
@@ -320,7 +329,7 @@ mod tests {
     use crate::ranking::TieCost;
     use crate::rng::Rng;
     use crate::special::{exp, ndtr_lanes};
-    use crate::testing::{Lcg, TIE_COST, ndtr, normal_density, random_log, twin_log};
+    use crate::testing::{Lcg, TIE_COST, close, ndtr, normal_density, random_log, twin_log};
     use alloc::vec;
     use alloc::vec::Vec;
     use core::f64::consts::FRAC_1_SQRT_2PI;
@@ -334,36 +343,37 @@ mod tests {
         (0..n).flat_map(move |i| (i + 1..n).map(move |j| Pair::new(i, j)))
     }
 
-    /// The value of asking `pair`.
-    fn pair_value(posterior: &Posterior, weights: &PairWeights, tie_z: f64, pair: Pair) -> f64 {
+    /// Dₕ for the pair h = (`i`, `j`); i.e. the value of a unit of variance removed from the pair's gap.
+    fn density(posterior: &Posterior, weights: &PairWeights, tie_z: f64, i: usize, j: usize) -> f64 {
         let phi = |x| FRAC_1_SQRT_2PI * exp(-0.5 * x * x);
         let psi = |x: f64| {
             let [tail, density] = ndtr_lanes(f64x2::splat(-x.abs()));
             (density[0] - x.abs() * tail[0]).max(0.)
         };
-        let cov = |i, j| posterior.covariance.get(i, j);
-
-        let n_items = posterior.n_items();
         let delta = posterior.median_delta();
         let class = posterior.twins.class();
+        let gap = posterior.gap(i, j);
+        let (mean, sd) = (gap.mean, gap.sd());
+        let boundary = delta + tie_z * sd;
+        let boundaries = if boundary > 0. {
+            vec![(boundary, phi(tie_z) / sd), (-boundary, phi(tie_z) / sd)]
+        } else {
+            vec![(0., 2. * phi(delta / sd) / sd)]
+        };
+        let weight = weights.get(class[i], class[j]);
+        boundaries.iter().map(|&(at, jump)| jump * psi((mean - at) / sd) / sd).sum::<f64>() * f64::from(weight)
+    }
+
+    /// The value of asking `pair`.
+    fn pair_value(posterior: &Posterior, weights: &PairWeights, tie_z: f64, pair: Pair) -> f64 {
+        let cov = |i, j| posterior.covariance.get(i, j);
         let [x, y] = pair.indices();
-        let kappa = answer_information(posterior.gap(x, y), delta, posterior.careless);
+        let kappa = answer_information(posterior.gap(x, y), posterior.median_delta(), posterior.careless);
         let mut sum = 0.;
-        for i in 0..n_items {
-            for j in i + 1..n_items {
-                let gap = posterior.gap(i, j);
-                let (mean, sd) = (gap.mean, gap.sd());
-                let boundary = delta + tie_z * sd;
-                let boundaries = if boundary > 0. {
-                    vec![(boundary, phi(tie_z) / sd), (-boundary, phi(tie_z) / sd)]
-                } else {
-                    vec![(0., 2. * phi(delta / sd) / sd)]
-                };
-                let weight = weights.get(class[i], class[j]);
-                let density = boundaries.iter().map(|&(at, jump)| jump * psi((mean - at) / sd) / sd).sum::<f64>() * f64::from(weight);
-                let shared = cov(i, x) - cov(i, y) - cov(j, x) + cov(j, y);
-                sum += density * kappa * shared * shared;
-            }
+        for h in all_pairs(posterior.n_items()) {
+            let [i, j] = h.indices();
+            let shared = cov(i, x) - cov(i, y) - cov(j, x) + cov(j, y);
+            sum += density(posterior, weights, tie_z, i, j) * kappa * shared * shared;
         }
         sum
     }
@@ -456,6 +466,30 @@ mod tests {
                     assert!(kappa <= limit, "κ/s² is {kappa} at s·m = {}, s·δ = {}, rates {:?}", s * m, s * delta, careless.rates());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn remaining_value_from_settling() {
+        let mut rng = Lcg(23);
+        let logs = [(3, 9), (7, 21), (12, 36), (12, 3), (9, 0)].map(|(n, answers)| random_log(&mut rng, n, answers));
+        for obs in chain(logs, [twin_log()]) {
+            let n = obs.buckets.len();
+            let posterior = fit(&obs);
+            let weights = PairWeights::new(&posterior);
+            let z = tie_boundary(TIE_COST);
+            // Settling pair h is worth Dₕ·σₕ².
+            let want: f64 = all_pairs(n)
+                .map(|pair| {
+                    let [i, j] = pair.indices();
+                    density(&posterior, &weights, z, i, j) * posterior.gap(i, j).var
+                })
+                .sum();
+            let scorer = Scorer::new(&posterior, TIE_COST);
+            let got = scorer.remaining_value();
+            assert!(close(got, want, 1e-6), "n {n}: L = {got} against {want}");
+            let best = scorer.best_pairs(&posterior, &PairSet::new(n)).first().map_or(0., |&(_, value)| value);
+            assert!(best <= INFORMATION_BOUND * got, "n {n}: the best value {best} against L = {got}");
         }
     }
 
