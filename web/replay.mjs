@@ -21,13 +21,16 @@ function run(seed, emit) {
   let [steps, stopped] = [0, false];
   const sweeps = [];
   let unconverged = 0;
+  const shown = [];
   for (const { step, p, outcome, stopping } of sim.steps(s, { maxSteps })) {
     const fit = fitDiagnostics(s);
     if (fit) {
       sweeps.push(fit.sweeps);
       unconverged += fit.converged ? 0 : 1;
     }
-    emit?.(`${step} ${p.a} ${p.b} ${outcome ?? '-'} ${p.value} ${stopping ? 1 : 0} ${fit?.sweeps ?? '-'}`);
+    const progress = s.progress();
+    if (!stopping) shown.push(progress);
+    emit?.(`${step} ${p.a} ${p.b} ${outcome ?? '-'} ${p.value} ${p.remainingValue} ${progress} ${stopping ? 1 : 0} ${fit?.sweeps ?? '-'}`);
     [steps, stopped] = [stopping ? step : step + 1, stopping];
   }
   const level = Defaults.reviewLevel;
@@ -41,7 +44,8 @@ function run(seed, emit) {
   emit?.(`score loss ${score.loss} reversed ${score.reversed} falseTie ${score.falseTie} falseOrder ${score.falseOrder} soft ${score.softLoss}`);
   emit?.(`score½ loss ${even.loss} soft ${even.softLoss}`);
   emit?.(`intervals coverage ${score.coverage} width ${score.width} score ${score.intervalScore} top ${score.intervalScoreTop}`);
-  return { steps, stopped, sweeps, unconverged, ...score, even: even.loss, evenSoft: even.softLoss };
+  const exhausted = !stopped && s.propose() === null;
+  return { steps, stopped, exhausted, shown, sweeps, unconverged, ...score, even: even.loss, evenSoft: even.softLoss };
 }
 
 if (mode === 'trace') {
@@ -54,7 +58,7 @@ if (mode === 'trace') {
   const rows = [];
   for await (const [seed, r] of results) {
     rows.push(r);
-    console.log(`seed ${seed}: steps ${r.steps}${r.stopped ? '' : ' (no stop)'} loss ${r.loss.toFixed(3)} spearman ${r.spearman.toFixed(4)} top10 ${r.top10}`);
+    console.log(`seed ${seed}: steps ${r.steps}${r.stopped ? '' : r.exhausted ? ' (every pair shown)' : ' (no stop)'} loss ${r.loss.toFixed(3)} spearman ${r.spearman.toFixed(4)} top10 ${r.top10}`);
   }
   // TODO: Use `Math.sumPrecise` here, in `total`, and in the fits' total once V8 enables it by default.
   const stat = (key) => {
