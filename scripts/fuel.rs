@@ -98,7 +98,7 @@ struct Host {
     propose: TypedFunc<i32, i32>,
     record: TypedFunc<(i32, i32, i32, i32), i32>,
     review: TypedFunc<(i32, f64), i32>,
-    bench: Option<TypedFunc<(i32, i32, i32), f64>>,
+    bench: Option<TypedFunc<(i32, i32, i32), i32>>,
 }
 
 impl Host {
@@ -148,8 +148,7 @@ impl Host {
 
     fn bench(&mut self, phase: i32, iters: i32) -> Fallible<()> {
         let run = self.bench.as_ref().ok_or("this module was built without --features bench")?;
-        run.call(&mut self.store, (self.session, phase, iters))?;
-        Ok(())
+        expect_ok(run.call(&mut self.store, (self.session, phase, iters))?)
     }
 }
 

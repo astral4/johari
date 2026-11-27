@@ -5,7 +5,7 @@
 //! θ          theta            utilities, one per active item
 //! εₚ, εₛ     careless         careless rates of picks and "same" answers
 //! ηₚ, ηₛ     log_ratios       ηₖ = ln(εₖ/(1 - εₚ - εₛ)), each rate's log-ratio to careful answering
-//! c₁, c₂     c1, c2           bucket cutpoints, fitted as c₁ and log(c₂ - c₁)
+//! c₁, c₂     c1, log_gap      bucket cutpoints, fitted as c₁ and log(c₂ - c₁)
 //! δ          delta            just-noticeable difference, fitted as log δ
 //! σ₀         sigma0           prior sd of θ
 //! β          beta_pair        pair sharpness
@@ -16,7 +16,7 @@
 //! q, μ, Λ    posterior        the posterior approximation N(μ, Λ⁻¹)
 //! Σ          covariance       q's covariance Λ⁻¹, or its block over θ
 //! h          shift            a Gaussian's shift Λ·m; it and the precision Λ are its natural parameters
-//! A          jacobian         an observation's row Jacobian ∂(x, y)/∂φ
+//! A                           an observation's row Jacobian ∂(x, y)/∂φ
 //! T          site             a site's precision over its row's (x, y)
 //! g          gap              a gap θᵢ - θⱼ
 //! R                           an item's 0-based true rank; 0 is best

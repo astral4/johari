@@ -330,7 +330,7 @@ mod tests {
     use core::iter::chain;
 
     const LEVEL: Level = Level::new(0.8).unwrap();
-    const OUTCOMES: [Option<Outcome>; 4] = [None, Some(Outcome::First), Some(Outcome::Second), Some(Outcome::Same)];
+    const OUTCOMES: [Outcome; 3] = [Outcome::First, Outcome::Second, Outcome::Same];
 
     /// A logged action.
     #[derive(Clone, Copy)]
@@ -417,9 +417,8 @@ mod tests {
         let mut r = Lcg(4);
         for a in 5..12 {
             for b in a + 1..12 {
-                // Every answer but the skip.
-                let outcome = r.pick(&OUTCOMES[1..]);
-                s.record([a, b], outcome).ok().expect("record");
+                let outcome = r.pick(&OUTCOMES);
+                s.record([a, b], Some(outcome)).ok().expect("record");
                 let order = s.review(LEVEL).list.order;
                 let place = |item| order.iter().position(|&listed| listed == item);
                 assert!(place(1) < place(2) && place(3) < place(4), "after answering ({a}, {b}): {order:?}");

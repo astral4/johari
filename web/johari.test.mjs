@@ -8,7 +8,7 @@ import { suite, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { shippedModule } from './client.js';
-import { Code, Defaults, Johari, JohariError, Outcome, SessionLog, competitionRanks, sessionMethods } from './johari.js';
+import { Code, Defaults, Johari, JohariError, Outcome, competitionRanks, sessionMethods } from './johari.js';
 
 const paths = process.argv.length > 2 ? process.argv.slice(2).map((path) => pathToFileURL(path)) : [shippedModule()];
 

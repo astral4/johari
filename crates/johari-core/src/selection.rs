@@ -328,11 +328,10 @@ mod tests {
     use crate::rank_stats::PairWeights;
     use crate::ranking::TieCost;
     use crate::rng::Rng;
-    use crate::special::{exp, ndtr_lanes};
+    use crate::special::ndtr_lanes;
     use crate::testing::{Lcg, TIE_COST, close, ndtr, normal_density, random_log, twin_log};
     use alloc::vec;
     use alloc::vec::Vec;
-    use core::f64::consts::FRAC_1_SQRT_2PI;
     use core::iter::{chain, zip};
     use core::simd::f64x2;
 
@@ -345,7 +344,6 @@ mod tests {
 
     /// Dₕ for the pair h = (`i`, `j`); i.e. the value of a unit of variance removed from the pair's gap.
     fn density(posterior: &Posterior, weights: &PairWeights, tie_z: f64, i: usize, j: usize) -> f64 {
-        let phi = |x| FRAC_1_SQRT_2PI * exp(-0.5 * x * x);
         let psi = |x: f64| {
             let [tail, density] = ndtr_lanes(f64x2::splat(-x.abs()));
             (density[0] - x.abs() * tail[0]).max(0.)
@@ -356,9 +354,9 @@ mod tests {
         let (mean, sd) = (gap.mean, gap.sd());
         let boundary = delta + tie_z * sd;
         let boundaries = if boundary > 0. {
-            vec![(boundary, phi(tie_z) / sd), (-boundary, phi(tie_z) / sd)]
+            vec![(boundary, normal_density(tie_z) / sd), (-boundary, normal_density(tie_z) / sd)]
         } else {
-            vec![(0., 2. * phi(delta / sd) / sd)]
+            vec![(0., 2. * normal_density(delta / sd) / sd)]
         };
         let weight = weights.get(class[i], class[j]);
         boundaries.iter().map(|&(at, jump)| jump * psi((mean - at) / sd) / sd).sum::<f64>() * f64::from(weight)

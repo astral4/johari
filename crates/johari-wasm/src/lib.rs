@@ -184,9 +184,10 @@ pub extern "C" fn johari_bench_fit_diagnostics(session: Option<&mut Session>) ->
 #[cfg(feature = "bench")]
 #[unsafe(no_mangle)]
 #[optimize(size)]
-pub extern "C" fn johari_bench(session: Option<&mut Session>, phase: u32, iters: u32) -> f64 {
-    let Some(s) = session else { return f64::NAN };
-    run(s, phase, iters)
+pub extern "C" fn johari_bench(session: Option<&mut Session>, phase: u32, iters: u32) -> i32 {
+    let Some(s) = session else { return ERR_BAD_POINTER };
+    run(s, phase, iters);
+    0
 }
 
 /// Write the name of phase `phase` of [`johari_bench`] into the result record.

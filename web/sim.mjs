@@ -255,7 +255,7 @@ export function makeSim(nItemsArg, nActiveArg, seedArg, markNoiseArg, carelessAr
   };
 }
 
-/** Simulated sessions for phases.mjs. */
+/** Simulated sessions for `phases.mjs` and `replay.mjs log`. */
 export function workload([seedsArg, nItemsArg, nActiveArg, checkpointsArg, markNoiseArg, carelessArg]) {
   const seeds = numberArg(seedsArg, 'seeds', { fallback: 8, min: 1 });
   const checkpoints = (checkpointsArg ?? '20,60,120,180').split(',').map((answers) => numberArg(answers, 'a checkpoint'));

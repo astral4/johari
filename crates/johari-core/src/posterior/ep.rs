@@ -893,15 +893,14 @@ impl Bench {
         Self { problem, sites, q, estimates, targets }
     }
 
-    /// The sweep's estimates and matches as a checksum.
-    pub(crate) fn sweep(&self) -> f64 {
-        let (Estimates { s_b, careless, .. }, targets) = self.problem.sweep(&self.sites, &self.q, self.estimates);
-        s_b + careless.rates()[0] + targets.iter().map(|&site| unflatten(site).precision.xx).sum::<f64>()
+    /// The sweep's estimates and matches.
+    pub(crate) fn sweep(&self) -> impl Sized {
+        self.problem.sweep(&self.sites, &self.q, self.estimates)
     }
 
-    /// q from the sweep's matches as a checksum.
-    pub(crate) fn moments(&self) -> f64 {
-        self.problem.moments(&self.targets).map_or(f64::NAN, |q| q.mu[0])
+    /// q from the sweep's matches.
+    pub(crate) fn moments(&self) -> impl Sized {
+        self.problem.moments(&self.targets)
     }
 }
 
